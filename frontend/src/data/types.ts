@@ -18,6 +18,10 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   metrics: string[]
+  /** 安保单：动作支持入口核验（票号 + 入口 + 提交标识） */
+  entryVerification?: boolean
+  /** 票务单：动作支持发布票额、撤回批次并展示核验追溯 */
+  batchRevoke?: boolean
 }
 
 export type PageResult = {

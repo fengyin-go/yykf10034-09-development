@@ -86,6 +86,116 @@
       </form>
     </div>
 
+    <!-- 安保：入口核验（按票务已发布票额生成回执） -->
+    <div v-if="entryDialog" class="modal-backdrop" data-testid="entry-modal">
+      <form class="modal" @submit.prevent="submitEntryVerification()">
+        <h3>核验入场 · 安保单 {{ entryDialog.securityId }}</h3>
+        <p class="page-desc">
+          入场入口：{{ entryDialog.gate }}；断线重试请保持提交标识不变，同一票号只记一次入场。
+        </p>
+        <label class="create-field">
+          <span>票号</span>
+          <input v-model="entryDialog.ticketNo" data-testid="entry-ticket-no" placeholder="如 BATCH-0010-0001" required />
+        </label>
+        <label class="create-field">
+          <span>提交标识（断线重启用同一个）</span>
+          <input v-model="entryDialog.requestId" data-testid="entry-request-id" required />
+        </label>
+        <label class="create-field">
+          <span>入场入口（设备所在入口）</span>
+          <input v-model="entryDialog.gate" data-testid="entry-gate" required />
+        </label>
+        <p v-if="entryResult" class="flow-result" data-testid="entry-result">{{ entryResult }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="entryDialog = null">关闭</button>
+          <button
+            class="btn"
+            type="button"
+            data-testid="entry-scan"
+            :disabled="entrySubmitting"
+            @click="submitEntryVerification('scan')"
+          >
+            仅扫码（不形成入场）
+          </button>
+          <button class="btn primary" type="submit" data-testid="entry-confirm" :disabled="entrySubmitting">
+            {{ entrySubmitting ? '核验中…' : '确认入场' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 票务：发布已发行票额 -->
+    <div v-if="publishDialog" class="modal-backdrop" data-testid="publish-modal">
+      <form class="modal" @submit.prevent="submitPublish">
+        <h3>发布已发行票额 · 票务单 {{ publishDialog.ticketId }}</h3>
+        <p class="page-desc">发行数量 {{ publishDialog.issued }} 张，发布后入口岗才能按票额核验入场。</p>
+        <label class="create-field">
+          <span>发布票额</span>
+          <input v-model="publishDialog.quota" data-testid="publish-quota" type="number" min="1" :max="publishDialog.issued" required />
+        </label>
+        <label class="create-field">
+          <span>入场入口</span>
+          <input v-model="publishDialog.gate" data-testid="publish-gate" placeholder="东门" required />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="publishDialog = null">取消</button>
+          <button class="btn primary" type="submit" data-testid="publish-submit" :disabled="entrySubmitting">
+            {{ entrySubmitting ? '发布中…' : '发布票额' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 票务：撤回批次并读取实际核验 -->
+    <div v-if="revokeDialog" class="modal-backdrop" data-testid="revoke-modal">
+      <form class="modal" @submit.prevent="submitRevoke">
+        <h3>撤回批次 · 票务单 {{ revokeDialog.ticketId }}</h3>
+        <p class="page-desc">撤回会读取实际核验：已入场回执保留，扫码未完成和未使用的票作废。</p>
+        <label class="create-field">
+          <span>撤回原因</span>
+          <input v-model="revokeDialog.reason" data-testid="revoke-reason" required />
+        </label>
+        <p v-if="entryResult" class="flow-result" data-testid="revoke-result">{{ entryResult }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="revokeDialog = null">取消</button>
+          <button class="btn primary" type="submit" data-testid="revoke-submit" :disabled="entrySubmitting">
+            {{ entrySubmitting ? '撤回中…' : '确认撤回' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 票务 / 安保：批次核验追溯。换岗后按批次回看已入场那一票 -->
+    <details v-if="batchTrace" class="cross-panel" data-testid="batch-trace" open>
+      <summary>
+        批次 {{ batchTrace.批次编号 }} 核验追溯（已入场 {{ batchTrace.admitted_count }} / 发布 {{ batchTrace.发布票额 }}，
+        未使用 {{ batchTrace.unused_count }}）
+      </summary>
+      <p v-if="batchTrace.revocation.撤回结果" class="flow-result">
+        {{ batchTrace.revocation.撤回结果 }}
+      </p>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>状态</th><th>票号</th><th>入口</th><th>回执编号</th><th>入场时间</th><th>处理说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="record in batchTrace.verifications" :key="record.id" :data-testid="`trace-${record.票号}`">
+            <td>{{ record.核验状态 }}</td>
+            <td>{{ record.票号 }}</td>
+            <td>{{ record.入场入口 }}</td>
+            <td>{{ record.回执编号 || '—' }}</td>
+            <td>{{ record.入场时间 || '—' }}</td>
+            <td>{{ record.处理说明 || '—' }}</td>
+          </tr>
+          <tr v-if="!batchTrace.verifications.length">
+            <td colspan="6" class="empty-state">该批次还没有核验记录</td>
+          </tr>
+        </tbody>
+      </table>
+    </details>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -138,7 +248,13 @@ import {
   runAction as applyAction,
   fetchCrossModuleSnapshot,
   executeDataFlow,
+  loadBatchVerification,
+  loadSecurityVerification,
+  publishBatchQuota,
+  revokeBatch,
+  verifyEntry,
 } from '@/api/backend-service'
+import type { BatchVerificationSummary, VerificationRecord } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
@@ -203,6 +319,37 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+
+  // 票务：发布已发行票额
+  if (meta.batchRevoke && action === '发布票额') {
+    const issued = Number(row['发行数量'] ?? 0)
+    publishDialog.value = {
+      ticketId: Number(row.id),
+      issued,
+      quota: String(issued || 1),
+      gate: String(row['入场入口'] ?? '东门'),
+    }
+    entryResult.value = ''
+    return
+  }
+  // 票务：撤回批次（撤回时读取实际核验）
+  if (meta.batchRevoke && action === '撤回批次') {
+    revokeDialog.value = { ticketId: Number(row.id), reason: '票务撤回批次' }
+    entryResult.value = ''
+    return
+  }
+  // 安保：按已发布票额核验入场
+  if (meta.entryVerification && action === '核验入场') {
+    entryDialog.value = {
+      securityId: Number(row.id),
+      ticketNo: '',
+      requestId: `entry-${row.id}-${Date.now()}`,
+      gate: String(row['入场入口'] ?? '东门'),
+    }
+    entryResult.value = ''
+    return
+  }
+
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
@@ -212,12 +359,131 @@ async function runAction(action: string, row: EntryRow) {
   }
 }
 
+// ── 入口核验回执：票额发布、入场核验、批次撤回与追溯 ──
+const entryDialog = ref<{
+  securityId: number
+  ticketNo: string
+  requestId: string
+  gate: string
+} | null>(null)
+const publishDialog = ref<{
+  ticketId: number
+  issued: number
+  quota: string
+  gate: string
+} | null>(null)
+const revokeDialog = ref<{ ticketId: number; reason: string } | null>(null)
+const entrySubmitting = ref(false)
+const entryResult = ref('')
+const batchTrace = ref<BatchVerificationSummary | null>(null)
+
+async function submitEntryVerification(stage: 'scan' | 'confirm' = 'confirm') {
+  if (!entryDialog.value || entrySubmitting.value) return
+  entrySubmitting.value = true
+  entryResult.value = ''
+  try {
+    const result = await verifyEntry({
+      ticket_no: entryDialog.value.ticketNo.trim(),
+      gate: entryDialog.value.gate.trim(),
+      request_id: entryDialog.value.requestId.trim(),
+      security_id: entryDialog.value.securityId,
+      stage,
+    })
+    entryResult.value = result.message
+    await reload()
+    await loadSecurityTrace(entryDialog.value.securityId)
+  } catch (error) {
+    entryResult.value = error instanceof Error ? error.message : '入场核验失败'
+  } finally {
+    entrySubmitting.value = false
+  }
+}
+
+async function submitPublish() {
+  if (!publishDialog.value || entrySubmitting.value) return
+  entrySubmitting.value = true
+  entryResult.value = ''
+  try {
+    const quota = Number(publishDialog.value.quota)
+    const result = await publishBatchQuota(
+      publishDialog.value.ticketId,
+      publishDialog.value.gate.trim(),
+      Number.isFinite(quota) && quota > 0 ? quota : undefined,
+    )
+    entryResult.value = result.message
+    publishDialog.value = null
+    await reload()
+  } catch (error) {
+    entryResult.value = error instanceof Error ? error.message : '发布票额失败'
+  } finally {
+    entrySubmitting.value = false
+  }
+}
+
+async function submitRevoke() {
+  if (!revokeDialog.value || entrySubmitting.value) return
+  entrySubmitting.value = true
+  entryResult.value = ''
+  try {
+    const ticketId = revokeDialog.value.ticketId
+    const result = await revokeBatch(ticketId, revokeDialog.value.reason.trim())
+    entryResult.value = result.message
+    revokeDialog.value = null
+    await reload()
+    await loadBatchTrace(ticketId)
+  } catch (error) {
+    entryResult.value = error instanceof Error ? error.message : '撤回批次失败'
+  } finally {
+    entrySubmitting.value = false
+  }
+}
+
+async function loadBatchTrace(ticketId: number) {
+  try {
+    batchTrace.value = await loadBatchVerification(ticketId)
+  } catch {
+    batchTrace.value = null
+  }
+}
+
+async function loadSecurityTrace(securityId: number) {
+  try {
+    const summary = await loadSecurityVerification(securityId)
+    const admitted = summary.verifications.filter(
+      (record: VerificationRecord) => record.核验状态 === '已入场' && record.批次ID,
+    )
+    if (admitted.length) {
+      await loadBatchTrace(admitted[0].批次ID)
+    }
+  } catch {
+    // 追溯面板加载失败不影响核验主流程
+  }
+}
+
+/** 安保视角换岗后重新打开：自动带出本岗最近一张回执所属批次。 */
+async function loadDefaultTrace() {
+  if (meta.entryVerification && rows.value.length) {
+    const security = rows.value.find((row) => Number(row['入场核验数量'] ?? 0) > 0)
+    if (security) await loadSecurityTrace(Number(security.id))
+    return
+  }
+  if (meta.batchRevoke && rows.value.length) {
+    const ticket = rows.value.find(
+      (row) => row.status === '已撤回' || Number(row['已入场数量'] ?? 0) > 0,
+    )
+    if (ticket) await loadBatchTrace(Number(ticket.id))
+  }
+}
+
 async function reload() {
   errorMessage.value = ''
   try {
     const payload = await listEntries(meta.key, filters.value)
     rows.value = payload.items
     total.value = payload.total
+    if ((meta.entryVerification || meta.batchRevoke) && !batchTrace.value) {
+      await loadDefaultTrace()
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
